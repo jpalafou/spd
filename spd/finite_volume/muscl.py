@@ -110,7 +110,49 @@ def reconstruct_faces_gpu(self, dim: str, idim: int) -> None:
 class Slope_limiter:
     def __init__(self,limiter):
         self.limiter = limiter
-        self.compute_gradients = self.gradient_limiter(self.__getattribute__(limiter))
+        self.compute_gradients = (
+            self.pp2d if limiter == "pp2d"
+            else self.gradient_limiter(self.__getattribute__(limiter))
+        )
+
+    def pp2d(self, M, h_cv, h_fp, idim):
+        """Couple both gradients using the 3x3 stencil's extrema.
+
+        ``h_cv`` and ``h_fp`` contain spacings in x, y order. Limiting the
+        sum of the absolute half-cell increments bounds every reconstructed
+        corner (and hence every face) by the stencil range, up to SuperFV's
+        1e-20 tolerance. Cell widths also account for unequal SD subcells.
+        The unused outer transverse layer is returned with zero gradient.
+        """
+        xp = cp if is_gpu_array(M) else np
+        center = M[..., 1:-1, 1:-1]
+        lower = xp.full_like(center, -1e-20)
+        upper = xp.full_like(center, 1e-20)
+        ny, nx = center.shape[-2:]
+        for j in range(3):
+            for i in range(3):
+                if i == j == 1:
+                    continue
+                delta = M[..., j:j + ny, i:i + nx] - center
+                lower = xp.minimum(lower, delta)
+                upper = xp.maximum(upper, delta)
+
+        gradients = []
+        for axis in range(2):
+            left = crop_fv(None, -2, axis, 2, 1)
+            right = crop_fv(2, None, axis, 2, 1)
+            distance = h_cv[axis][cut(None, -1, axis)] + h_cv[axis][cut(1, None, axis)]
+            gradients.append((M[right] - M[left]) / distance)
+        span = sum(
+            0.5 * xp.abs(gradients[axis]) * h_fp[axis][cut(1, -1, axis)]
+            for axis in range(2)
+        )
+        bound = xp.minimum(-lower, upper)
+        # The floor only affects zero/tiny spans, where theta is already one.
+        theta = xp.minimum(1, bound / xp.maximum(span, 1e-20))
+        out = xp.zeros_like(M[cut(1, -1, idim)])
+        out[crop_fv(None, None, idim, 2, 1)] = theta * gradients[idim]
+        return out
 
     def minmod(self,
                SlopeL: np.ndarray,
@@ -197,6 +239,8 @@ class Slope_limiter:
             S:          Slopes of M
         """
         dMh = self.compute_gradients(M,h_cv,h_fp,idim)
+        if self.limiter == "pp2d":
+            h_fp = h_fp[idim]
         return 0.5*dMh*h_fp[cut(1,-1,idim)] 
     
 def MUSCL_fluxes(self: Simulator,

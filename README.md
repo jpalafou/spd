@@ -10,6 +10,16 @@ python -m pip install -e ../superfv -e .
 
 These kernels use SuperFV's sound-speed treatment rather than SPD's `min_c2` floor.
 
+Set `slope_limiter="pp2d"` for the positivity-preserving 2D MUSCL limiter
+on `FV_Simulator` or `SPD_Simulator` (including SD fallback). It requires two
+dimensions and works with MUSCL and MUSCL-Hancock on NumPy and CuPy.
+Both directional slopes share a factor from the full 3x3 stencil, with cell
+widths accounting for unequal SD subcells. On uniform meshes this matches
+SuperFV's `MUSCL_limiter="pp2d", use_SED=False`, including its `1e-20`
+tolerance. The spatial reconstruction preserves the stencil bounds to that
+tolerance; this alone does not guarantee positivity after the Hancock
+predictor or a full time update.
+
 For viscous MUSCL-Hancock comparisons on a uniform FV mesh, opt in to
 SuperFV's second-order diffusion fluxes:
 

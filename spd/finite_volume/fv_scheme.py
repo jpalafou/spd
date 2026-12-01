@@ -31,7 +31,7 @@ class FV_Scheme(SemiDiscreteScheme):
     riemann_solver_fv : str
         Name of the Riemann solver ('llf', 'hllc', 'lhllc').
     slope_limiter : str
-        Name of the slope limiter ('minmod', 'moncen').
+        Name of the slope limiter ('minmod', 'moncen', or 'pp2d' in 2D).
     predictor : bool
         If True, use MUSCL-Hancock (predictor-corrector).
         If False, use plain MUSCL.
@@ -64,6 +64,8 @@ class FV_Scheme(SemiDiscreteScheme):
             )
         self.superfv_viscosity = superfv_viscosity
         self.riemann_solver = rs1d(riemann_solver, equations).solver
+        if slope_limiter == "pp2d" and self.ndim != 2:
+            raise ValueError("PP2D slope limiter requires exactly two dimensions.")
         self.slope_limiter = muscl.Slope_limiter(slope_limiter)
         self.scheme = scheme
         if scheme == "MUSCL":
@@ -467,14 +469,17 @@ class FV_Scheme(SemiDiscreteScheme):
     # ----------------------------------------------------------------
 
     def compute_slopes(self, M: np.ndarray, idim: int) -> np.ndarray:
-        return self.slope_limiter.compute_slopes(
-            M,
-            self.h_cv[self.idims[idim]],
-            self.h_fp[self.idims[idim]],
-            idim,
-        )
+        h_fp = self.h_fp[self.idims[idim]][cut(1, -1, idim)]
+        return 0.5 * self.compute_gradients(M, idim) * h_fp
 
     def compute_gradients(self, M: np.ndarray, idim: int) -> np.ndarray:
+        if self.slope_limiter.limiter == "pp2d":
+            return self.slope_limiter.compute_gradients(
+                M,
+                tuple(self.h_cv[self.idims[axis]] for axis in range(2)),
+                tuple(self.h_fp[self.idims[axis]] for axis in range(2)),
+                idim,
+            )
         return self.slope_limiter.compute_gradients(
             M,
             self.h_cv[self.idims[idim]],

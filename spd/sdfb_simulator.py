@@ -57,7 +57,7 @@ class SPD_Simulator(Simulator):
     riemann_solver_sd, riemann_solver_fv : str
         Riemann solver names.
     slope_limiter : str
-        Slope limiter name.
+        Slope limiter name ('minmod', 'moncen', or 'pp2d' in 2D).
     superfv_viscosity : bool
         Use SuperFV diffusion fluxes; requires ``scheme="FV"`` and ``rk1``.
     """
