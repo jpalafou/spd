@@ -105,7 +105,7 @@ def test_limiting_fraction_weights_volume_and_stages(monkeypatch, ndim, time_int
     )
     calls = 0
 
-    def flag_first_subcell(W_new, *args):
+    def flag_first_subcell(W_new, *args, **kwargs):
         nonlocal calls
         trouble = np.zeros_like(W_new)
         if calls == 0:

@@ -41,17 +41,17 @@ if CUPY_AVAILABLE:
     # and the smooth-extrema relaxation in a single kernel (replaces the
     # ~8 elementwise kernels of the where/arithmetic chain).
     nad_k = cp.ElementwiseKernel(
-        "T W, T Wmin, T Wmax, T alpha, float64 tol, bool delta_mode, bool use_sed",
+        "T W, T Wmin, T Wmax, T alpha, float64 tol, float64 atol, bool delta_mode, bool use_sed",
         "T out",
         """
         T lo, hi;
         if (delta_mode) {
             T eps = tol * (Wmax - Wmin);
-            lo = Wmin - eps;
-            hi = Wmax + eps;
+            lo = Wmin - eps - atol;
+            hi = Wmax + eps + atol;
         } else {
-            lo = Wmin - fabs(Wmin) * tol;
-            hi = Wmax + fabs(Wmax) * tol;
+            lo = Wmin - fabs(Wmin) * tol - atol;
+            hi = Wmax + fabs(Wmax) * tol + atol;
         }
         out = (W < lo || W > hi) ? (T)1 : (T)0;
         if (use_sed && alpha >= 1) out = 0;
@@ -153,12 +153,13 @@ def detect_troubles_induction(
             scheme.dm.theta[0][crop(ngh, -(ngh - 1), idim)],
         )
 
-def nad_check(W_new, W_min, W_max, alpha, tolerance, delta_mode):
+def nad_check(W_new, W_min, W_max, alpha, tolerance, delta_mode, atol=0.0):
     """Numerical-admissibility check (dispatcher).
 
     Flags cells whose new solution leaves the tolerance-relaxed DMP bounds
     [W_min, W_max], except at smooth extrema (alpha >= 1, when given).
-    Tolerance may be a scalar or a broadcastable per-cell array.
+    Relative tolerance may be a scalar or a broadcastable per-cell array.
+    The scalar absolute tolerance expands both bounds independently.
     Single fused kernel on the GPU; numpy chain on the CPU.
     """
     if is_gpu_array(W_new):
@@ -166,16 +167,17 @@ def nad_check(W_new, W_min, W_max, alpha, tolerance, delta_mode):
             W_new, W_min, W_max,
             alpha if alpha is not None else W_min,
             tolerance,
+            atol,
             delta_mode,
             alpha is not None,
         )
     if delta_mode:
         epsilon = tolerance * (W_max - W_min)
-        W_min = W_min - epsilon
-        W_max = W_max + epsilon
+        W_min = W_min - epsilon - atol
+        W_max = W_max + epsilon + atol
     else:
-        W_min = W_min - np.abs(W_min) * tolerance
-        W_max = W_max + np.abs(W_max) * tolerance
+        W_min = W_min - np.abs(W_min) * tolerance - atol
+        W_max = W_max + np.abs(W_max) * tolerance + atol
     trouble = np.where(W_new >= W_min, 0, 1)
     trouble = np.where(W_new <= W_max, trouble, 1)
     if alpha is not None:
@@ -266,7 +268,7 @@ def detect_troubles(self: Simulator, dt):
             h = np.maximum(h, self.h_fp[dim][cut(ngh, -ngh, idim)])
         tolerance = tolerance * np.minimum(1.0, speed * dt / h)
     possible_trouble = nad_check(
-        W_new_lv, W_min, W_max, alpha, tolerance, self.NAD == "delta"
+        W_new_lv, W_min, W_max, alpha, tolerance, self.NAD == "delta", atol=self.atol
     )
 
     self.dm.troubles[...] = np.amax(possible_trouble,axis=0)

@@ -29,7 +29,9 @@ class SPD_Simulator(Simulator):
     FB : bool
         Enable flux blending.
     tolerance : float
-        Tolerance for NAD check.
+        Relative tolerance for NAD check.
+    atol : float
+        Absolute NAD tolerance (default: 0.0), independent of CFL scaling.
     SED : bool
         Enable smooth extrema detection.
     NAD : str
@@ -38,7 +40,7 @@ class SPD_Simulator(Simulator):
         DMP stencil for the NAD bounds: '1st' (von Neumann / face neighbors)
         or '2nd' (Moore / box neighborhood, includes diagonal neighbors).
     NAD_cfl : bool
-        Scale either NAD tolerance by min(1, v_max * dt / h), where
+        Scale the relative NAD tolerance by min(1, v_max * dt / h), where
         v_max = max(abs(vx), abs(vy), abs(vz)) + c_s is evaluated in each
         cell. Uses the candidate-update timestep and each cell's maximum
         directional width. Default is False. Not implemented for WB=True.
@@ -85,6 +87,7 @@ class SPD_Simulator(Simulator):
         ho_scheme_cls=None,
         superfv_viscosity: bool = False,
         NAD_cfl: bool = False,
+        atol: float = 0.0,
         *args,
         **kwargs,
     ):
@@ -103,6 +106,7 @@ class SPD_Simulator(Simulator):
         # Store FB params before super().__init__
         self._fb_params = dict(
             tolerance=tolerance,
+            atol=atol,
             SED=SED,
             NAD=NAD,
             NAD_neighbors=NAD_neighbors,

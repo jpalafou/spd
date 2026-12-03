@@ -67,7 +67,9 @@ class FallbackScheme(FV_Scheme):
     FB : bool
         Enable flux blending (trouble detection + blending).
     tolerance : float
-        Tolerance for the NAD check.
+        Relative tolerance for the NAD check.
+    atol : float
+        Absolute NAD tolerance (default: 0.0), independent of CFL scaling.
     SED : bool
         Enable smooth extrema detection.
     NAD : str
@@ -76,7 +78,7 @@ class FallbackScheme(FV_Scheme):
         DMP stencil for the NAD bounds: '1st' (von Neumann / face neighbors)
         or '2nd' (Moore / box neighborhood, includes diagonal neighbors).
     NAD_cfl : bool
-        Scale either NAD tolerance by min(1, v_max * dt / h), where
+        Scale the relative NAD tolerance by min(1, v_max * dt / h), where
         v_max = max(abs(vx), abs(vy), abs(vz)) + c_s is evaluated in each
         cell. Uses the candidate-update timestep (dt * w_tp[i] for ADER) and
         each cell's maximum directional width. Default is False. Not
@@ -113,6 +115,7 @@ class FallbackScheme(FV_Scheme):
         godunov=False,
         limiting_variables=None,
         NAD_cfl=False,
+        atol=0.0,
     ):
         if NAD_cfl and sim.WB:
             raise NotImplementedError("NAD_cfl is not implemented for WB=True.")
@@ -127,6 +130,7 @@ class FallbackScheme(FV_Scheme):
         # Trouble detection parameters
         self.FB = FB
         self.tolerance = tolerance
+        self.atol = atol
         self.SED = SED
         self.NAD = NAD
         self.NAD_neighbors = NAD_neighbors

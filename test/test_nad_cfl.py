@@ -44,8 +44,9 @@ def test_nad_cfl_candidate_tolerance(
     tolerances = []
     nad_check = trouble_detection.nad_check
 
-    def record_check(W, lo, hi, alpha, tolerance, delta_mode):
+    def record_check(W, lo, hi, alpha, tolerance, delta_mode, atol):
         tolerances.append(cp.asnumpy(tolerance) if use_cupy else tolerance)
+        assert atol == sim.lo_scheme.atol == 0.0
         assert delta_mode == (nad == "delta")
         # Exercise both bounds with overshoots accepted by the old tolerance
         # but rejected when the multiplier tightens it sufficiently.
@@ -60,7 +61,7 @@ def test_nad_cfl_candidate_tolerance(
         candidate = upper + 0.005 * scale
         flags = nad_check(candidate, lower, upper, None, tolerance, delta_mode)
         assert bool(xp.all(flags == (tolerance < 0.005)))
-        return nad_check(W, lo, hi, alpha, tolerance, delta_mode)
+        return nad_check(W, lo, hi, alpha, tolerance, delta_mode, atol=atol)
 
     monkeypatch.setattr(trouble_detection, "nad_check", record_check)
     sim.perform_update()
@@ -100,9 +101,10 @@ def test_nad_cfl_degree_zero_keeps_zero_tolerance(monkeypatch):
     tolerances = []
     nad_check = trouble_detection.nad_check
 
-    def record_check(W, lo, hi, alpha, tolerance, delta_mode):
+    def record_check(W, lo, hi, alpha, tolerance, delta_mode, atol):
         tolerances.append(tolerance)
-        return nad_check(W, lo, hi, alpha, tolerance, delta_mode)
+        assert atol == 0.0
+        return nad_check(W, lo, hi, alpha, tolerance, delta_mode, atol=atol)
 
     monkeypatch.setattr(trouble_detection, "nad_check", record_check)
     sim.perform_iterations(1)
