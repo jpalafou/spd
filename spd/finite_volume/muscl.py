@@ -267,7 +267,7 @@ def MUSCL_fluxes(self: Simulator,
     for dim in self.dims:
         idim=self.dims[dim]
         reconstruct_faces(self, dim, idim)
-        self.solve_riemann_problem(dim, F[dim], prims, call_timer=call_timer)
+        self.solve_riemann_problem(dim, F[dim], prims, call_timer=call_timer, dt=dt)
     
 def compute_prediction(W: np.ndarray,
                        dWs: np.ndarray,
@@ -366,4 +366,4 @@ def MUSCL_Hancock_fluxes(self: Simulator,
         idim=self.dims[dim]
         self.MR_fp[dim][...] = self.interpolate_R(self.dm.M,S[idim],idim)
         self.ML_fp[dim][...] = self.interpolate_L(self.dm.M,S[idim],idim)
-        self.solve_riemann_problem(dim, F[dim], prims, call_timer=call_timer)
+        self.solve_riemann_problem(dim, F[dim], prims, call_timer=call_timer, dt=dt)

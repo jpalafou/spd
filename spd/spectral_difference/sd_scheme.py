@@ -493,6 +493,7 @@ class SD_Scheme(SemiDiscreteScheme):
                 self.gamma,
                 self.min_c2,
                 prims,
+                wave_speed_cap=self._wave_speed_cap(dim),
                 timer=self,
                 npassive=self.npassive,
                 thdiffusion=self.thdiffusion,

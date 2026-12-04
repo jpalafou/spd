@@ -85,6 +85,13 @@ class SemiDiscreteScheme:
         """Compute and store the CFL-limited time step in self.dt."""
         raise NotImplementedError
 
+    def _wave_speed_cap(self, dim, dt=None):
+        """Return the LLF speed limit using the CFL's average subcell width."""
+        if not self.wave_speed_capping:
+            return None
+        dt = self.dt if dt is None else dt
+        return self.cfl_coeff * (self.h[dim] / self.n[dim]) / dt
+
     def _compute_hydro_dt(self, W):
         """Limit C and D independently using directional average subcell widths."""
         cs = self.equations.compute_cs(

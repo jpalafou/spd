@@ -529,7 +529,8 @@ class FV_Scheme(SemiDiscreteScheme):
     # ----------------------------------------------------------------
 
     def solve_riemann_problem(
-        self, dim: str, F: np.ndarray, prims: bool, call_timer: bool = True
+        self, dim: str, F: np.ndarray, prims: bool, call_timer: bool = True,
+        dt=None,
     ) -> None:
         """Solve the Riemann problem at FV cell interfaces."""
         idim = self.dims[dim]
@@ -548,6 +549,7 @@ class FV_Scheme(SemiDiscreteScheme):
                 self.gamma,
                 self.min_c2,
                 prims,
+                wave_speed_cap=self._wave_speed_cap(dim, dt),
                 timer=self,
                 call_timer=False,
                 npassive=self.npassive,

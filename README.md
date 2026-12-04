@@ -10,6 +10,12 @@ python -m pip install -e ../superfv -e .
 
 These kernels use SuperFV's sound-speed treatment rather than SPD's `min_c2` floor.
 
+Set `wave_speed_capping=True` on `SPD_Simulator` to cap LLF wave speeds at
+`cfl_coeff * (h[dim] / n[dim]) / dt` in SD and FV fluxes, including fallback.
+It defaults to `False`. Select `riemann_solver_sd="llf"` and/or
+`riemann_solver_fv="llf"` for the fluxes you want capped. Capped hydro LLF
+uses SPD's solver and `min_c2` floor; other Riemann solvers are unaffected.
+
 Set `slope_limiter="pp2d"` for the positivity-preserving 2D MUSCL limiter
 on `FV_Simulator` or `SPD_Simulator` (including SD fallback). It requires two
 dimensions and works with MUSCL and MUSCL-Hancock on NumPy and CuPy.

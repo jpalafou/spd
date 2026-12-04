@@ -58,6 +58,9 @@ class SPD_Simulator(Simulator):
         Use MUSCL-Hancock for fallback.
     riemann_solver_sd, riemann_solver_fv : str
         Riemann solver names.
+    wave_speed_capping : bool
+        Enable timestep-based LLF wave-speed caps in SD and FV fluxes,
+        including fallback. Default is False.
     slope_limiter : str
         Slope limiter name ('minmod', 'moncen', or 'pp2d' in 2D).
     superfv_viscosity : bool

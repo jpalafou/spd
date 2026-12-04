@@ -45,6 +45,9 @@ class Simulator:
         Hydrodynamic diffusion-number limit D, independent of ``cfl_coeff``.
         In one dimension, D = diffusivity * dt / h_ave**2. In multiple
         dimensions, C and D sum the directional contributions.
+    wave_speed_capping : bool
+        Cap LLF wave speeds at ``cfl_coeff * h_ave / dt`` using the
+        directional average subcell width. Default is False.
     profile : bool
         Enable detailed timers. ``take_step`` is always timed. Timer boundaries
         synchronize CUDA when ``use_cupy=True``.
@@ -88,6 +91,7 @@ class Simulator:
         init: bool = True,
         folder: str = "outputs/",
         cfl_diffusion: float = 0.2,
+        wave_speed_capping: bool = False,
     ):
         self.folder = folder
         self.init = init
@@ -157,6 +161,7 @@ class Simulator:
         self.chi = chi
         self.cfl_coeff = cfl_coeff
         self.cfl_diffusion = cfl_diffusion
+        self.wave_speed_capping = wave_speed_capping
         self.min_c2 = min_c2
         self.viscosity = viscosity
         self.thdiffusion = thdiffusion
