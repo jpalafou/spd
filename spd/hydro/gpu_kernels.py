@@ -111,7 +111,7 @@ if CUPY_AVAILABLE:
     llf_k = cp.ElementwiseKernel(
         "T rL, T v1L, T v2L, T v3L, T pL, T m1L, T m2L, T m3L, T eL, "
         "T rR, T v1R, T v2R, T v3R, T pR, T m1R, T m2R, T m3R, T eR, "
-        "float64 gamma, float64 min_c2",
+        "float64 gamma, float64 min_c2, float64 wave_speed_cap",
         "T F0, T F1, T F2, T F3, T F4",
         """
         T fmL = rL * v1L;
@@ -122,7 +122,7 @@ if CUPY_AVAILABLE:
         T c2R = gamma * pR / rR;
         T cL = sqrt(max(c2L, (T)min_c2)) + fabs(v1L);
         T cR = sqrt(max(c2R, (T)min_c2)) + fabs(v1R);
-        T c = max(cL, cR);
+        T c = min(max(cL, cR), (T)wave_speed_cap);
         F0 = 0.5 * (fmL + fmR) - 0.5 * c * (rR - rL);
         F1 = 0.5 * (fmL * v1L + pL + fmR * v1R + pR) - 0.5 * c * (m1R - m1L);
         F2 = 0.5 * (fmL * v2L + fmR * v2R) - 0.5 * c * (m2R - m2L);
@@ -194,7 +194,7 @@ def fluxes_from_conservatives(U, F, vels, gamma):
         F[4] = v1n * (U[4] + p)
 
 
-def llf(W_L, W_R, U_L, U_R, F, vels, gamma, min_c2):
+def llf(W_L, W_R, U_L, U_R, F, vels, gamma, min_c2, wave_speed_cap=None):
     """Fused GPU LLF solver for the 5-variable hydro layout.
 
     Writes the flux into *F* in place.  Safe when *F* aliases W_R/U_R:
@@ -206,7 +206,7 @@ def llf(W_L, W_R, U_L, U_R, F, vels, gamma, min_c2):
         U_L[v1], U_L[v2], U_L[v3], U_L[4],
         W_R[0], W_R[v1], W_R[v2], W_R[v3], W_R[4],
         U_R[v1], U_R[v2], U_R[v3], U_R[4],
-        gamma, min_c2,
+        gamma, min_c2, np.inf if wave_speed_cap is None else wave_speed_cap,
         F[0], F[v1], F[v2], F[v3], F[4],
     )
     return F

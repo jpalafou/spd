@@ -12,6 +12,7 @@ def llf(
         _p_: int,
         gamma: float,
         min_c2: float,
+        wave_speed_cap: float = None,
         **kwargs,
     ) -> np.ndarray:
         """
@@ -22,6 +23,7 @@ def llf(
         _p_: pressure/energy index
         gamma: adiabatic index (ratio of specific heats)
         min_c2: minimum value allowed for the square of the sound speed
+        wave_speed_cap: optional upper bound on |u| + c in the LLF dissipation
         Output:
         F: Fluxes
         """
@@ -30,7 +32,9 @@ def llf(
         v_1 = vels[0]
         # Fast path: single fused kernel for the 5-variable GPU case
         if F is not None and W_L.shape[0] == 5 and gk.is_gpu_array(W_L):
-            return gk.llf(W_L, W_R, U_L, U_R, F, vels, gamma, min_c2)
+            return gk.llf(
+                W_L, W_R, U_L, U_R, F, vels, gamma, min_c2, wave_speed_cap
+            )
         F_L = hydro.compute_fluxes(W_L,vels,_p_,gamma,**kwargs)
         F_R = hydro.compute_fluxes(W_R,vels,_p_,gamma,**kwargs)
 
@@ -38,6 +42,8 @@ def llf(
         c_R = hydro.compute_cs(W_R[_p_],W_R[_d_],gamma,min_c2) + np.abs(W_R[v_1])
 
         c_max = np.where(c_L>c_R,c_L,c_R)[np.newaxis,...]
+        if wave_speed_cap is not None:
+            c_max = np.minimum(c_max, wave_speed_cap)
         F = 0.5*(F_R+F_L)-0.5*c_max*(U_R-U_L)
         return F
 

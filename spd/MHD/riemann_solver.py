@@ -10,8 +10,10 @@ def llf(W_L: np.ndarray,
         _p_: int,
         gamma: float,
         min_c2: float,
+        wave_speed_cap: float = None,
         **kwargs,
     ) -> np.ndarray:
+        """LLF flux with an optional cap on the fast magnetosonic signal speed."""
         #Density index
         _d_=0 
         v_1 = vels[0]
@@ -27,6 +29,8 @@ def llf(W_L: np.ndarray,
         c_L = mhd.compute_fast_vel(W_L[_p_],W_L[0], B1_L, B2_L, B3_L,gamma=gamma, min_c2=min_c2)
         c_R = mhd.compute_fast_vel(W_R[_p_],W_R[0], B1_R, B2_R, B3_R,gamma=gamma, min_c2=min_c2)
         c_max = np.maximum(abs(W_L[v_1]),abs(W_R[v_1])) + np.maximum(c_L,c_R)
+        if wave_speed_cap is not None:
+            c_max = np.minimum(c_max, wave_speed_cap)
     
         F_L = mhd.compute_fluxes(W_L,vels,_p_,gamma,**kwargs)
         F_R = mhd.compute_fluxes(W_R,vels,_p_,gamma,**kwargs)
