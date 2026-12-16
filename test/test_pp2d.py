@@ -128,6 +128,14 @@ def test_pp2d_on_unequal_sd_subcells(fallback, xp):
         corner = values[..., 1:-1, 1:-1] + sx * half_slopes[0] + sy * half_slopes[1]
         assert np.all(corner >= windows.min(axis=(-2, -1)) - 1e-15)
         assert np.all(corner <= windows.max(axis=(-2, -1)) + 1e-15)
+    if fallback == "MUSCL":
+        fv.dm.M[...] = xp.asarray(values)
+        fv.fluxes(fv, fv.F_fp_FB, sd.dt)
+        for dim, axis in fv.dims.items():
+            slopes = fv.compute_slopes(fv.dm.M, axis)
+            xp.testing.assert_array_equal(fv.ML_fp[dim], fv.interpolate_L(fv.dm.M, slopes, axis))
+            xp.testing.assert_array_equal(fv.MR_fp[dim], fv.interpolate_R(fv.dm.M, slopes, axis))
+
     # Exercise the nonuniform fallback through a complete update.
     sd.perform_update()
     assert np.isfinite(asnumpy(sd.dm.U_cv, xp)).all()

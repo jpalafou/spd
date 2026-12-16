@@ -8,6 +8,51 @@ from spd.runtime.gpu import CUPY_AVAILABLE, is_gpu_array
 if CUPY_AVAILABLE:
     import cupy as cp
 
+    # One thread per cell, including the first ghost layer. Each thread
+    # writes its own side of the adjacent faces, sharing theta across x and y.
+    _pp2d_faces = cp.ElementwiseKernel(
+        "raw T M, raw T dx, raw T dy, raw T hx, raw T hy, int32 nx, int32 ny",
+        "raw T Lx, raw T Rx, raw T Ly, raw T Ry",
+        """
+        const int x = i % (nx + 2);
+        const int y = (i / (nx + 2)) % (ny + 2);
+        const int v = i / ((nx + 2) * (ny + 2));
+        const int stride = nx + 4;
+        const int c = (v * (ny + 4) + y + 1) * stride + x + 1;
+        const T m = M[c];
+        T lo = -1e-20, hi = 1e-20;
+        #pragma unroll
+        for (int j = -1; j <= 1; ++j) {
+            #pragma unroll
+            for (int k = -1; k <= 1; ++k) {
+                const T delta = M[c + j * stride + k] - m;
+                lo = min(lo, delta);
+                hi = max(hi, delta);
+            }
+        }
+        const T gx = (M[c + 1] - M[c - 1]) / (dx[x] + dx[x + 1]);
+        const T gy = (M[c + stride] - M[c - stride]) / (dy[y] + dy[y + 1]);
+        const T span = 0.5 * fabs(gx) * hx[x + 1] + 0.5 * fabs(gy) * hy[y + 1];
+        const T theta = min((T)1, min(-lo, hi) / max(span, (T)1e-20));
+
+        // Physical cells are 1..nx, 1..ny. Ghosts supply only the inward face.
+        if (y >= 1 && y <= ny) {
+            const int f = (v * ny + y - 1) * (nx + 1) + x;
+            const T sx = 0.5 * (theta * gx) * hx[x + 1];
+            if (x <= nx) Lx[f] = m + sx;
+            if (x >= 1) Rx[f - 1] = m - sx;
+        }
+        if (x >= 1 && x <= nx) {
+            const int f = (v * (ny + 1) + y) * nx + x - 1;
+            const T sy = 0.5 * (theta * gy) * hy[y + 1];
+            if (y <= ny) Ly[f] = m + sy;
+            if (y >= 1) Ry[f - nx] = m - sy;
+        }
+        """,
+        "fv_muscl_faces_pp2d",
+        options=("--fmad=false",),
+    )
+
     # Slope limiters as device functions.  Each entry provides
     # ``limited_slope(dL, dR, hL, hR, hM)`` used by the fused face
     # reconstruction kernel below; adding a limiter only requires a new
@@ -264,9 +309,19 @@ def MUSCL_fluxes(self: Simulator,
     ----------
         F:      Fluxes given by the Riemann solver
     """
-    for dim in self.dims:
-        idim=self.dims[dim]
-        reconstruct_faces(self, dim, idim)
+    fused_pp2d = self.slope_limiter.limiter == "pp2d" and is_gpu_array(self.dm.M) and self.Nghc == 2
+    if fused_pp2d:
+        M = self.dm.M
+        ny, nx = M.shape[-2:]
+        _pp2d_faces(
+            M, self.h_cv["x"], self.h_cv["y"], self.h_fp["x"], self.h_fp["y"],
+            nx - 4, ny - 4,
+            self.ML_fp["x"], self.MR_fp["x"], self.ML_fp["y"], self.MR_fp["y"],
+            size=M[..., 1:-1, 1:-1].size,
+        )
+    for dim, idim in self.dims.items():
+        if not fused_pp2d:
+            reconstruct_faces(self, dim, idim)
         self.solve_riemann_problem(dim, F[dim], prims, call_timer=call_timer, dt=dt)
     
 def compute_prediction(W: np.ndarray,
