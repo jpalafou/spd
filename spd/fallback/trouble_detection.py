@@ -209,49 +209,36 @@ def troubled_volume_fraction(scheme) -> float:
     return scheme.comms.reduce_sum(troubled_volume.sum().item()) / domain_volume
 
 
-def detect_troubles(self: Simulator, dt):
+def detect_troubles(self: Simulator, dt, W_new=None):
     if self.godunov:
         return
 
-    # Reset to check troubled control volumes
-    ngh=self.Nghc
-    crop = lambda start,end,idim : crop_fv(start,end,idim,self.ndim,ngh)
+    ngh = self.Nghc
+    # Use views for the usual leading block of evolved variables. A list
+    # index would gather the entire field three times per stage.
     lv = list(self.limiting_variables)
-    self.dm.troubles[...] = 0
-    # W_cv was filled from U_cv by compute_corrected_fluxes just before this
-    # call, so reuse it instead of recomputing the primitives.
-    # W_old -> s.dm.M
-    self.fill_active_region(self.W_cv)
-    W_new = self.compute_primitives_cv(self.dm.U_new, call_timer=False)
-    ##############################################
-    # NAD Check for numerically adimissible values
-    ##############################################
-    # First check if DMP criteria is met, if it is we can avoid computing alpha
-    # The NAD/SED pipeline only feeds the trouble flag through the limiting
-    # variables, so restrict the (expensive) neighborhood work to those rows.
-    self.Boundaries(self.dm.M, call_timer=False)
-    W_max, W_min = neighborhood_extrema(
-        self.dm.M[lv], self.ndim, getattr(self, "NAD_neighbors", "1st")
-    )
-
-    W_max = self.crop(W_max,ngh=ngh)
-    W_min = self.crop(W_min,ngh=ngh)
-
+    if lv == list(range(len(lv))):
+        lv = slice(len(lv))
+    if W_new is None:
+        W_new = self.candidate_primitives()
     W_new_lv = W_new[lv]
 
-    # Smooth extrema detection: alpha < 1 marks a genuine extremum.
-    # Computed before the bound check so the fused GPU kernel can apply
-    # bounds and SED relaxation in one pass.
+    # Read the candidate stencil before reusing dm.M for the old state.
     alpha = None
     if self.p > 1 and self.SED:
-        self.fill_active_region(W_new)
-        self.Boundaries(self.dm.M, call_timer=False)
         M_lv = self.dm.M[lv]
-        alpha = W_new_lv*0 + 1
-        for dim in self.dims:
-            idim = self.dims[dim]
-            alpha_new = compute_smooth_extrema(self, M_lv, dim)[crop(None,None,idim)]
-            alpha = np.where(alpha_new < alpha, alpha_new, alpha)
+        alpha = np.ones_like(W_new_lv)
+        for dim, idim in self.dims.items():
+            interior = crop_fv(None, None, idim, self.ndim, ngh)
+            alpha_new = compute_smooth_extrema(self, M_lv, dim)[interior]
+            np.fmin(alpha, alpha_new, out=alpha)
+
+    # Keep the old state in dm.M for the subsequent MUSCL reconstruction.
+    self.fill_active_region(self.W_cv)
+    self.Boundaries(self.dm.M, call_timer=False)
+    W_max, W_min = neighborhood_extrema(self.dm.M[lv], self.ndim, self.NAD_neighbors)
+    W_max = self.crop(W_max, ngh=ngh)
+    W_min = self.crop(W_min, ngh=ngh)
 
     tolerance = self.tolerance if self.p > 0 else 0.0
     if self.NAD_cfl and self.p > 0:
@@ -288,51 +275,41 @@ def detect_troubles(self: Simulator, dt):
     n_troubles = int(self.dm.troubles.sum().item())
     self._sim.trouble_counts.append(self.comms.reduce_sum(n_troubles))
     self._sim._stage_limiting_fractions.append(troubled_volume_fraction(self))
-    self.dm.M[...] = 0
-    self.fill_active_region(self.dm.troubles)
-    self.Boundaries_scalar(self.dm.M, call_timer=False)
-    trouble = self.dm.M[0]
-    self.dm.theta[0][...] = trouble
+
+    # Exchange only the scalar flags, not a copy in each hydro variable.
+    self.crop(self.dm.theta, ngh=ngh)[...] = self.dm.troubles
+    self.Boundaries_scalar(self.dm.theta, call_timer=False)
+
+
+def update_face_masks(self):
+    """Build the face weights as part of flux assignment."""
     theta = self.dm.theta[0]
-
     if self.blending:
-        apply_blending(self,trouble,theta)
+        apply_blending(self, theta.copy(), theta)
 
-    for dim in self.dims:
-        idim = self.dims[dim]
-        affected_faces = self.dm.__getattribute__(f"affected_faces_{dim}")
-        affected_faces[...] = 0
-        affected_faces[...] = np.maximum(theta[crop(ngh-1,-ngh,idim)],theta[crop(ngh,-(ngh-1),idim)])
+    ngh = self.Nghc
+    for dim, idim in self.dims.items():
+        left = crop_fv(ngh - 1, -ngh, idim, self.ndim, ngh)
+        right = crop_fv(ngh, 1 - ngh, idim, self.ndim, ngh)
+        faces = getattr(self.dm, f"affected_faces_{dim}")
+        np.maximum(theta[left], theta[right], out=faces[0])
+
 
 def neighborhood_extrema(M, ndim, neighbors):
-    """Per-cell (max, min) over the neighborhood of the trailing ndim axes.
-
-    neighbors="2nd" uses the Moore (3^ndim box) neighborhood, anything else
-    the von Neumann (face/cross) neighborhood; both include the center.
-    On the GPU this is a single filter call each instead of the chained
-    per-dimension slicing kernels (which are kept as the CPU path).
-    ``mode='nearest'`` reproduces the edge handling of the chained version.
-    """
+    """Return local maxima and minima, valid outside the outer ghost layer."""
     if is_gpu_array(M):
-        from cupyx.scipy import ndimage as cundi
-        if neighbors == "2nd":
-            size = (1,) + (3,) * ndim
-            return (
-                cundi.maximum_filter(M, size=size, mode="nearest"),
-                cundi.minimum_filter(M, size=size, mode="nearest"),
-            )
-        fp = np.zeros((1,) + (3,) * ndim, dtype=bool)
-        center = (0,) + (1,) * ndim
-        fp[center] = True
-        for ax in range(ndim):
-            for off in (0, 2):
-                idx = list(center)
-                idx[1 + ax] = off
-                fp[tuple(idx)] = True
-        return (
-            cundi.maximum_filter(M, footprint=cp.asarray(fp), mode="nearest"),
-            cundi.minimum_filter(M, footprint=cp.asarray(fp), mode="nearest"),
+        from superfv.slope_limiting import compute_dmp
+
+        # The stencil is symmetric under axis reversal. Pad inactive axes
+        # with singleton dimensions to use SuperFV's fused kernel without a transpose.
+        shape = M.shape + (1,) * (3 - ndim)
+        W_max, W_min = cp.empty_like(M), cp.empty_like(M)
+        compute_dmp(
+            M.reshape(shape), W_max.reshape(shape), W_min.reshape(shape),
+            ("x", "y", "z")[:ndim], include_corners=neighbors == "2nd",
         )
+        return W_max, W_min
+
     W_max = M.copy()
     W_min = M.copy()
     if neighbors == "2nd":

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from superfv import HydroSolver
 
-from spd.fallback.trouble_detection import pad_check
+from spd.fallback.trouble_detection import neighborhood_extrema, pad_check
 from spd.sdfb_simulator import SPD_Simulator
 
 
@@ -57,3 +57,18 @@ def test_default_nad_detects_velocity_and_passive_overshoots(variable):
     assert fallback.dm.troubles.sum() == 1
     assert fallback.dm.theta.max() == 1
     assert np.count_nonzero(fallback.dm.theta) == 1
+
+
+@pytest.mark.parametrize("shape", [(9,), (7, 9), (5, 7, 9)])
+@pytest.mark.parametrize("neighbors", ["1st", "2nd"])
+def test_gpu_neighborhood_extrema(shape, neighbors):
+    cp = pytest.importorskip("cupy")
+    if not cp.cuda.runtime.getDeviceCount():
+        pytest.skip("No CUDA device")
+    values = np.random.default_rng(42).normal(size=(5, *shape))
+    ndim = len(shape)
+    interior = (slice(None),) + (slice(1, -1),) * ndim
+    expected = neighborhood_extrema(values, ndim, neighbors)
+    actual = neighborhood_extrema(cp.asarray(values), ndim, neighbors)
+    for gpu, cpu in zip(actual, expected):
+        np.testing.assert_array_equal(cp.asnumpy(gpu[interior]), cpu[interior])

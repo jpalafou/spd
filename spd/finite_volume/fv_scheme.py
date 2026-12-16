@@ -566,6 +566,10 @@ class FV_Scheme(SemiDiscreteScheme):
         self.dm.M[...] = 0
         self.fill_active_region(self.W_cv)
         self.Boundaries(self.dm.M, call_timer=call_timer)
+        self.compute_fluxes_from_ghosts(F, dt, call_timer=call_timer)
+
+    def compute_fluxes_from_ghosts(self, F, dt: float, call_timer: bool = True) -> None:
+        """Compute FV fluxes from the ghost-filled primitive state in dm.M."""
         self.fluxes(self, F, dt, call_timer=call_timer)
         if self.viscosity or self.thdiffusion:
             if self.superfv_viscosity:

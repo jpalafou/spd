@@ -14,7 +14,7 @@ import numpy as np
 
 from spd.schemes.scheme import SemiDiscreteScheme
 from spd.finite_volume.fv_scheme import FV_Scheme
-from .trouble_detection import detect_troubles
+from .trouble_detection import detect_troubles, update_face_masks
 from spd.numerics.slicing import cut, indices, indices2, crop_fv
 from spd.numerics.polynomials import quadrature_mean
 from spd.runtime.gpu import CUPY_AVAILABLE, is_gpu_array
@@ -263,7 +263,7 @@ class FallbackScheme(FV_Scheme):
             # Allocated here so dm.switch_to() moves it to the active backend.
             self.dm.__setattr__(
                 f"BC_fp_scalar_{dim}",
-                self.array_BC(dim=dim),
+                self.array_BC(dim=dim)[:, :1],
             )
 
     def allocate_arrays(self, ader=False):
@@ -313,13 +313,21 @@ class FallbackScheme(FV_Scheme):
     # Trouble detection
     # ----------------------------------------------------------------
 
-    def detect_troubles(self, dt):
+    def candidate_primitives(self):
+        """Prepare the candidate and the ghost cells needed for smooth extrema."""
+        W_new = self.compute_primitives_cv(self.dm.U_new, call_timer=False)
+        if self.p > 1 and self.SED:
+            self.fill_active_region(W_new)
+            self.Boundaries(self.dm.M, call_timer=False)
+        return W_new
+
+    def detect_troubles(self, dt, W_new=None):
         """
         Detect troubled cells using NAD/PAD criteria.
         Delegates to the trouble_detection module.
         """
         with self._time("detect_troubles"):
-            detect_troubles(self, dt)
+            detect_troubles(self, dt, W_new)
 
     # ----------------------------------------------------------------
     # Flux blending
@@ -360,6 +368,8 @@ class FallbackScheme(FV_Scheme):
         
     def correct_fluxes(self):
         """Blend high-order (primary) and low-order (MUSCL) fluxes."""
+        if not self.godunov:
+            update_face_masks(self)
         for dim in self.dims:
             if self.godunov:
                 theta = 1
@@ -384,10 +394,16 @@ class FallbackScheme(FV_Scheme):
             )
             # Tentative HO update for trouble detection; F_fp still holds HO fluxes
             self.apply_fluxes(dt)
-        self.detect_troubles(dt)
+            W_new = None if self.godunov else self.candidate_primitives()
+        self.detect_troubles(dt, W_new)
+        del W_new
         # Redirect compute_fluxes output to F_fp_FB so HO fluxes in F_fp survive
         with self._time("fallback_fluxes"):
-            self.compute_fluxes(self.F_fp_FB, dt, call_timer=False)
+            if self.godunov:
+                self.compute_fluxes(self.F_fp_FB, dt, call_timer=False)
+            else:
+                # The DMP bounds already required the old state with ghost cells.
+                self.compute_fluxes_from_ghosts(self.F_fp_FB, dt, call_timer=False)
         # Blend: F_fp = HO, F_fp_FB = MUSCL
         with self._time("assign_fluxes"):
             self.correct_fluxes()
