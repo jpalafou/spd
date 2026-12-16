@@ -25,7 +25,9 @@ from spd.numerics.transforms import (
     compute_A_from_B_full_fv,
 )
 from spd.numerics.slicing import cut, indices, indices2
+from spd.runtime.gpu import is_gpu_array
 from spd.spectral_difference import sd_boundary as bc
+from spd.spectral_difference.sd_hllc import solve_hllc
 from spd.numerics.polynomials import gauss_legendre_quadrature, flux_points, solution_points 
 
 class SD_Scheme(SemiDiscreteScheme):
@@ -62,6 +64,8 @@ class SD_Scheme(SemiDiscreteScheme):
         self.h_fp = {}
         self.h_cv = {}
         self.riemann_solver = rs1d(riemann_solver, soe).solver
+
+        self._fused_hllc = soe == "hydro" and riemann_solver == "hllc"
 
         # Lagrange matrices for interpolation between bases
         self.dm.sp_to_fp = lagrange_matrix(self.fp["x"], self.sp["x"])
@@ -496,28 +500,38 @@ class SD_Scheme(SemiDiscreteScheme):
             if self.WB:
                 # U' -> U
                 self.M_fp[dim] += self.dm.__getattribute__(f"M_eq_fp_{dim}")[:, na]
-            with self._time("boundary_conditions"):
-                bc.Boundaries(self, self.M_fp[dim], dim)
-            self.compute_fluxes(self.F_fp[dim], self.M_fp[dim], vels, prims)
-            with self._time("interfaces"):
-                bc.store_interfaces(self, self.M_fp[dim], dim)
-            F = self.riemann_solver(
-                self.ML_fp[dim],
-                self.MR_fp[dim],
-                self.MR_fp[dim],
-                vels,
-                self._p_,
-                self.gamma,
-                self.min_c2,
-                prims,
-                wave_speed_cap=self._wave_speed_cap(dim),
-                timer=self,
-                npassive=self.npassive,
-                thdiffusion=self.thdiffusion,
-                _t_=self._t_,
+            state, boundary, flux = self.M_fp[dim], self.BC_fp[dim], self.F_fp[dim]
+            fused = (
+                self._fused_hllc and not ader and not prims and is_gpu_array(state)
+                and all(a.flags.c_contiguous and a.dtype == np.float64
+                        for a in (state, boundary, flux))
             )
-            with self._time("interfaces"):
-                bc.apply_interfaces(self, F, self.F_fp[dim], dim)
+            with self._time("boundary_conditions"):
+                bc.Boundaries(self, state, dim, apply=not fused)
+            self.compute_fluxes(flux, state, vels, prims)
+            if fused:
+                with self._time("riemann_solver"):
+                    solve_hllc(state, boundary, flux, dim, self.gamma, self.npassive)
+            else:
+                with self._time("interfaces"):
+                    bc.store_interfaces(self, self.M_fp[dim], dim)
+                F = self.riemann_solver(
+                    self.ML_fp[dim],
+                    self.MR_fp[dim],
+                    self.MR_fp[dim],
+                    vels,
+                    self._p_,
+                    self.gamma,
+                    self.min_c2,
+                    prims,
+                    wave_speed_cap=self._wave_speed_cap(dim),
+                    timer=self,
+                    npassive=self.npassive,
+                    thdiffusion=self.thdiffusion,
+                    _t_=self._t_,
+                )
+                with self._time("interfaces"):
+                    bc.apply_interfaces(self, F, self.F_fp[dim], dim)
             if self.WB:
                 # F -> F'
                 self.F_fp[dim] -= self.dm.__getattribute__(f"F_eq_fp_{dim}")[:, na]
