@@ -37,37 +37,33 @@ if CUPY_AVAILABLE:
         "sd_smooth_extrema_k",
     )
 
-    # Fused NAD check: tolerance-relaxed DMP bounds, bound violation test,
-    # and the smooth-extrema relaxation in a single kernel (replaces the
-    # ~8 elementwise kernels of the where/arithmetic chain).
-    nad_k = cp.ElementwiseKernel(
-        "T W, T Wmin, T Wmax, T alpha, float64 tol, float64 atol, bool delta_mode, bool use_sed",
+    # One thread per cell. Raw CuPy arrays preserve the strides of the
+    # cropped DMP bounds while indexing the selected fields in logical order.
+    detect_troubles_k = cp.ElementwiseKernel(
+        "raw T W, raw T Wmin, raw T Wmax, raw T alpha, int32 nvars, int64 ncells, "
+        "float64 tol, float64 atol, bool delta_mode, bool use_sed, "
+        "bool use_pad, T rho, T pressure, float64 min_rho, float64 max_rho, float64 min_P",
         "T out",
         """
-        T lo, hi;
-        if (delta_mode) {
-            T eps = tol * (Wmax - Wmin);
-            lo = Wmin - eps - atol;
-            hi = Wmax + eps + atol;
-        } else {
-            lo = Wmin - fabs(Wmin) * tol - atol;
-            hi = Wmax + fabs(Wmax) * tol + atol;
+        bool flagged = use_pad && (rho < min_rho || rho > max_rho || pressure < min_P);
+        for (int v = 0; v < nvars && !flagged; ++v) {
+            const long long j = v * ncells + i;
+            const T lower = Wmin[j], upper = Wmax[j];
+            T lo, hi;
+            if (delta_mode) {
+                const T eps = tol * (upper - lower);
+                lo = lower - eps - atol;
+                hi = upper + eps + atol;
+            } else {
+                lo = lower - fabs(lower) * tol - atol;
+                hi = upper + fabs(upper) * tol + atol;
+            }
+            const T value = W[j];
+            flagged = (value < lo || value > hi) && !(use_sed && alpha[j] >= 1);
         }
-        out = (W < lo || W > hi) ? (T)1 : (T)0;
-        if (use_sed && alpha >= 1) out = 0;
+        out = flagged ? (T)1 : (T)0;
         """,
-        "sd_nad_k",
-    )
-
-    # Fused PAD check: flag non-physical density/pressure on top of the
-    # existing trouble markers (in place).
-    pad_k = cp.ElementwiseKernel(
-        "T tr, T rho, T p, float64 min_rho, float64 max_rho, float64 min_P",
-        "T out",
-        """
-        out = (rho < min_rho || rho > max_rho || p < min_P) ? (T)1 : tr;
-        """,
-        "sd_pad_k",
+        "sd_detect_troubles",
     )
 
     # Neighbor-class offsets for the filter-based apply_blending path,
@@ -154,23 +150,13 @@ def detect_troubles_induction(
         )
 
 def nad_check(W_new, W_min, W_max, alpha, tolerance, delta_mode, atol=0.0):
-    """Numerical-admissibility check (dispatcher).
+    """Numerical-admissibility check.
 
     Flags cells whose new solution leaves the tolerance-relaxed DMP bounds
     [W_min, W_max], except at smooth extrema (alpha >= 1, when given).
     Relative tolerance may be a scalar or a broadcastable per-cell array.
     The scalar absolute tolerance expands both bounds independently.
-    Single fused kernel on the GPU; numpy chain on the CPU.
     """
-    if is_gpu_array(W_new):
-        return nad_k(
-            W_new, W_min, W_max,
-            alpha if alpha is not None else W_min,
-            tolerance,
-            atol,
-            delta_mode,
-            alpha is not None,
-        )
     if delta_mode:
         epsilon = tolerance * (W_max - W_min)
         W_min = W_min - epsilon - atol
@@ -186,17 +172,39 @@ def nad_check(W_new, W_min, W_max, alpha, tolerance, delta_mode, atol=0.0):
 
 
 def pad_check(troubles, rho, P, min_rho, max_rho, min_P):
-    """Physical-admissibility check (dispatcher).
+    """Physical-admissibility check.
 
     Flags cells with non-physical density or pressure on top of the
     existing trouble markers and returns the updated array.
     """
-    if is_gpu_array(troubles):
-        pad_k(troubles, rho, P, min_rho, max_rho, min_P, troubles)
-        return troubles
     troubles = np.where(rho >= min_rho, troubles, 1)
     troubles = np.where(rho <= max_rho, troubles, 1)
     return np.where(P >= min_P, troubles, 1)
+
+
+def check_admissibility(self, W_new, W_new_lv, W_min, W_max, alpha, tolerance):
+    """Reduce NAD over the selected fields and apply PAD to the full state."""
+    physical = W_new
+    if self.PAD and self.WB:
+        physical = W_new + self.compute_primitives(self.dm.U_eq_cv, call_timer=False)
+    rho, pressure = physical[self._d_, None], physical[self._p_, None]
+    delta_mode = self.NAD == "delta"
+    if is_gpu_array(W_new):
+        detect_troubles_k(
+            W_new_lv, W_min, W_max, alpha if alpha is not None else W_min,
+            W_new_lv.shape[0], self.dm.troubles.size,
+            tolerance, self.atol, delta_mode, alpha is not None,
+            self.PAD, rho, pressure, self.min_rho, self.max_rho, self.min_P,
+            self.dm.troubles,
+        )
+        return
+
+    flags = nad_check(W_new_lv, W_min, W_max, alpha, tolerance, delta_mode, atol=self.atol)
+    self.dm.troubles[...] = np.amax(flags, axis=0)
+    if self.PAD:
+        self.dm.troubles = pad_check(
+            self.dm.troubles, rho, pressure, self.min_rho, self.max_rho, self.min_P,
+        )
 
 
 def troubled_volume_fraction(scheme) -> float:
@@ -254,23 +262,7 @@ def detect_troubles(self: Simulator, dt, W_new=None):
         for dim, idim in self.dims.items():
             h = np.maximum(h, self.h_fp[dim][cut(ngh, -ngh, idim)])
         tolerance = tolerance * np.minimum(1.0, speed * dt / h)
-    possible_trouble = nad_check(
-        W_new_lv, W_min, W_max, alpha, tolerance, self.NAD == "delta", atol=self.atol
-    )
-
-    self.dm.troubles[...] = np.amax(possible_trouble,axis=0)
-    
-    ###########################
-    # PAD Check for physically admissible values
-    ###########################
-    if self.PAD:
-        if self.WB:
-            W_new += self.compute_primitives(self.dm.U_eq_cv, call_timer=False)
-        self.dm.troubles = pad_check(
-            self.dm.troubles,
-            W_new[self._d_, ...], W_new[self._p_, ...],
-            self.min_rho, self.max_rho, self.min_P,
-        )
+    check_admissibility(self, W_new, W_new_lv, W_min, W_max, alpha, tolerance)
 
     n_troubles = int(self.dm.troubles.sum().item())
     self._sim.trouble_counts.append(self.comms.reduce_sum(n_troubles))

@@ -42,12 +42,13 @@ def test_nad_cfl_candidate_tolerance(
     sim.init_sim()
     initial = sim.dm.W_cv.copy()
     tolerances = []
-    nad_check = trouble_detection.nad_check
+    check = trouble_detection.check_admissibility
 
-    def record_check(W, lo, hi, alpha, tolerance, delta_mode, atol):
+    def record_check(scheme, physical, W, lo, hi, alpha, tolerance):
         tolerances.append(cp.asnumpy(tolerance) if use_cupy else tolerance)
-        assert atol == sim.lo_scheme.atol == 0.0
-        assert delta_mode == (nad == "delta")
+        assert scheme.atol == 0.0
+        assert scheme.NAD == nad
+        delta_mode = nad == "delta"
         # Exercise both bounds with overshoots accepted by the old tolerance
         # but rejected when the multiplier tightens it sufficiently.
         xp = cp if use_cupy else np
@@ -55,15 +56,15 @@ def test_nad_cfl_candidate_tolerance(
         upper = xp.broadcast_to(xp.array([1.0, 3.0]).reshape(2, *([1] * sim.ndim)), W.shape)
         scale = upper - lower if delta_mode else xp.abs(lower)
         candidate = lower - 0.005 * scale
-        flags = nad_check(candidate, lower, upper, None, tolerance, delta_mode)
-        assert bool(xp.all(flags == (tolerance < 0.005)))
+        check(scheme, physical, candidate, lower, upper, None, tolerance)
+        assert bool(xp.all(scheme.dm.troubles == (tolerance < 0.005)))
         scale = upper - lower if delta_mode else xp.abs(upper)
         candidate = upper + 0.005 * scale
-        flags = nad_check(candidate, lower, upper, None, tolerance, delta_mode)
-        assert bool(xp.all(flags == (tolerance < 0.005)))
-        return nad_check(W, lo, hi, alpha, tolerance, delta_mode, atol=atol)
+        check(scheme, physical, candidate, lower, upper, None, tolerance)
+        assert bool(xp.all(scheme.dm.troubles == (tolerance < 0.005)))
+        check(scheme, physical, W, lo, hi, alpha, tolerance)
 
-    monkeypatch.setattr(trouble_detection, "nad_check", record_check)
+    monkeypatch.setattr(trouble_detection, "check_admissibility", record_check)
     sim.perform_update()
     if integrator == "ader":
         weights = sim.lo_scheme.dm.w_tp
