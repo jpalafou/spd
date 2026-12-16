@@ -339,10 +339,14 @@ class SD_Scheme(SemiDiscreteScheme):
             return compute_A_from_B_full(M_cv, self.dm.cv_to_sp, self.ndim)
 
     def compute_cv_from_sp(
-        self, M_sp, call_timer: bool = True, timer_cat: str = "einsum"
+        self, M_sp, call_timer: bool = True, timer_cat: str = "einsum", out=None
     ) -> np.ndarray:
         with self._time(timer_cat, call_timer):
-            return compute_A_from_B_full(M_sp, self.dm.sp_to_cv, self.ndim)
+            result = compute_A_from_B_full(M_sp, self.dm.sp_to_cv, self.ndim)
+            if out is None:
+                return result
+            out[...] = result
+            return out
 
     def compute_cv_from_sp_fv(self, M_sp) -> np.ndarray:
         """Project sp->cv and emit the FV cell-based layout directly,
@@ -362,9 +366,13 @@ class SD_Scheme(SemiDiscreteScheme):
         with self._time("einsum"):
             return compute_A_from_B(M_fp, self.dm.fp_to_sp, dim, self.ndim, **kwargs)
 
-    def compute_fp_from_sp(self, M_sp, dim, **kwargs) -> np.ndarray:
+    def compute_fp_from_sp(self, M_sp, dim, out=None, **kwargs) -> np.ndarray:
         with self._time("einsum"):
-            return compute_A_from_B(M_sp, self.dm.sp_to_fp, dim, self.ndim, **kwargs)
+            result = compute_A_from_B(M_sp, self.dm.sp_to_fp, dim, self.ndim, **kwargs)
+            if out is None:
+                return result
+            out[...] = result
+            return out
 
     def compute_sp_from_dfp(self, M_fp, dim, **kwargs) -> np.ndarray:
         with self._time("einsum"):
@@ -379,13 +387,19 @@ class SD_Scheme(SemiDiscreteScheme):
     def compute_sp_from_dfp_z(self, Fz, ader=True):
         return self.compute_sp_from_dfp(Fz, "z", ader=ader) / self.h["z"]
 
-    def integrate_faces(self, M_fp, dim, ader=True):
-        for other_dim in self.dims:
-            if dim != other_dim:
-                with self._time("einsum"):
-                    M_fp = compute_A_from_B(
-                        M_fp, self.dm.sp_to_cv, other_dim, self.ndim, ader=ader
-                    )
+    def integrate_faces(self, M_fp, dim, ader=True, out=None):
+        transverse = [d for d in self.dims if d != dim]
+        if not transverse and out is not None:
+            out[...] = M_fp
+            return out
+        for other_dim in transverse:
+            with self._time("einsum"):
+                M_fp = compute_A_from_B(
+                    M_fp, self.dm.sp_to_cv, other_dim, self.ndim, ader=ader
+                )
+                if out is not None and other_dim == transverse[-1]:
+                    out[...] = M_fp
+                    return out
         return M_fp
 
     def compute_gradient(self, M_fp, dim, ader=True):
@@ -477,7 +491,7 @@ class SD_Scheme(SemiDiscreteScheme):
             dim = self.idims[key]
             vels = np.roll(self.vels, -key)
             #Interpolate to flux points
-            self.M_fp[dim][...] = self.compute_fp_from_sp(M, dim, ader=ader)
+            self.compute_fp_from_sp(M, dim, out=self.M_fp[dim], ader=ader)
             #Add equilibrium values
             if self.WB:
                 # U' -> U
@@ -485,7 +499,8 @@ class SD_Scheme(SemiDiscreteScheme):
             with self._time("boundary_conditions"):
                 bc.Boundaries(self, self.M_fp[dim], dim)
             self.compute_fluxes(self.F_fp[dim], self.M_fp[dim], vels, prims)
-            bc.store_interfaces(self, self.M_fp[dim], dim)
+            with self._time("interfaces"):
+                bc.store_interfaces(self, self.M_fp[dim], dim)
             F = self.riemann_solver(
                 self.ML_fp[dim],
                 self.MR_fp[dim],
@@ -501,7 +516,8 @@ class SD_Scheme(SemiDiscreteScheme):
                 thdiffusion=self.thdiffusion,
                 _t_=self._t_,
             )
-            bc.apply_interfaces(self, F, self.F_fp[dim], dim)
+            with self._time("interfaces"):
+                bc.apply_interfaces(self, F, self.F_fp[dim], dim)
             if self.WB:
                 # F -> F'
                 self.F_fp[dim] -= self.dm.__getattribute__(f"F_eq_fp_{dim}")[:, na]
@@ -579,7 +595,7 @@ class SD_Scheme(SemiDiscreteScheme):
     def update_solution(self, dU):
         self.dm.U_sp -= dU
         # This contraction runs inside the RK update, outside the stage RHS timers.
-        self.dm.U_cv[...] = self.compute_cv_from_sp(self.dm.U_sp, timer_cat="final_projection")
+        self.compute_cv_from_sp(self.dm.U_sp, timer_cat="final_projection", out=self.dm.U_cv)
 
     def convert_solution(self, W=False, call_timer: bool = True):
         if W:
@@ -619,9 +635,7 @@ class SD_Scheme(SemiDiscreteScheme):
             self.dm.U_eq_cv = self.transpose_to_fv(self.dm.U_eq_cv)
         if integrate_faces:
             for dim in self.dims:
-                self.F_fp[dim][...] = self.integrate_faces(
-                    self.F_fp[dim], dim, ader=ader
-                )
+                self.integrate_faces(self.F_fp[dim], dim, ader=ader, out=self.F_fp[dim])
 
     def switch_to_high_order(self, update_solution_points=True):
         """Convert FV cell-based arrays back to SD element-based layout."""

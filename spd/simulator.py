@@ -123,6 +123,8 @@ class Simulator:
             "einsum",
             "final_projection",
             "transpose",
+            "physical_fluxes",
+            "interfaces",
             "riemann_solver",
             "mood_loop",
             "candidate_solution",
@@ -383,15 +385,16 @@ class Simulator:
             W = M
         else:
             W = self.compute_primitives(M)
-        self.equations.compute_fluxes(
-            W,
-            vels,
-            self._p_,
-            self.gamma,
-            F=F,
-            thdiffusion=self.thdiffusion,
-            npassive=self.npassive,
-        )
+        with self._time("physical_fluxes"):
+            self.equations.compute_fluxes(
+                W,
+                vels,
+                self._p_,
+                self.gamma,
+                F=F,
+                thdiffusion=self.thdiffusion,
+                npassive=self.npassive,
+            )
 
     def compute_viscous_fluxes(
         self, M, dMs, vels, prims=False, **kwargs

@@ -1,4 +1,4 @@
-"""Profiling categories and call counts match the jonathan branch."""
+"""Profiling categories and call counts for SD and SDFB."""
 
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -30,18 +30,20 @@ def test_rk_timers_and_numerical_equivalence(fallback, viscosity):
         if not fallback:
             assert sim.limiting_fractions == [0.0, 0.0]
         assert sim.step_times[-1] == sim.time
-        # Reference counts from two RK3 steps on jonathan, including cleanup.
+        # Two RK3 steps, two dimensions, with separate interface stores and writes.
         expected = dict(
             take_step=2, compute_dt=2, update_unew=2, f=6, compute_dudt=6,
             primitive_conservative=50 if viscosity else 38,
             boundary_conditions=48 if viscosity else 12,
             einsum=60 if viscosity else 24, final_projection=2,
-            transpose=36 if fallback else 0,
+            transpose=42 if fallback else 0,
+            physical_fluxes=12, interfaces=24,
             riemann_solver=12,
             **{cat: 6 if fallback else 0 for cat in (
                 "mood_loop", "candidate_solution", "detect_troubles",
-                "fallback_fluxes", "assign_fluxes",
             )},
+            fallback_fluxes=np.count_nonzero(sim.trouble_counts),
+            assign_fluxes=np.count_nonzero(sim.trouble_counts),
         )
         assert sim.timer_categories == list(expected)
         for category, count in expected.items():
@@ -101,7 +103,7 @@ def test_output_round_trips_histories(tmp_path):
 def test_limiting_fraction_weights_volume_and_stages(monkeypatch, ndim, time_integrator):
     sim = SPD_Simulator(
         N=(2,) * ndim, p=3, time_integrator=time_integrator, use_cupy=False,
-        SED=False, PAD=False, blending=True, verbose=False,
+        SED=False, PAD=False, blending=True, verbose=False, profile=True,
         xlim=(0, 2), ylim=(0, 3), zlim=(0, 4),
     )
     calls = 0
@@ -120,5 +122,18 @@ def test_limiting_fraction_weights_volume_and_stages(monkeypatch, ndim, time_int
     expected = ((1 - np.sqrt(3 / 5)) / 4) ** ndim * weights[0]
     sim.perform_iterations(1)
     assert sim.trouble_counts == [1] + [0] * (calls - 1)
+    assert sim.timer["fallback_fluxes"].n_calls == 1
+    assert sim.timer["assign_fluxes"].n_calls == 1
     assert sim.limiting_fractions == pytest.approx([expected])
     assert len(sim.limiting_fractions) == len(sim.step_times)
+
+
+def test_godunov_always_computes_fallback():
+    sim = SPD_Simulator(
+        N=(4,), p=3, scheme="SDFB", time_integrator="rk3", godunov=True,
+        profile=True, use_cupy=False, verbose=False,
+    )
+    sim.perform_iterations(1)
+    assert sim.trouble_counts == []
+    assert sim.timer["fallback_fluxes"].n_calls == 3
+    assert sim.timer["assign_fluxes"].n_calls == 3

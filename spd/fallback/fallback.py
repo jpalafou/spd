@@ -322,12 +322,9 @@ class FallbackScheme(FV_Scheme):
         return W_new
 
     def detect_troubles(self, dt, W_new=None):
-        """
-        Detect troubled cells using NAD/PAD criteria.
-        Delegates to the trouble_detection module.
-        """
+        """Return the global number of cells flagged by NAD/PAD."""
         with self._time("detect_troubles"):
-            detect_troubles(self, dt, W_new)
+            return detect_troubles(self, dt, W_new)
 
     # ----------------------------------------------------------------
     # Flux blending
@@ -342,21 +339,22 @@ class FallbackScheme(FV_Scheme):
             return
         if "FE" in self.primary.scheme:
             """ For FE schemes, we need to store the high-order fluxes in the FV face-flux layout. """
-            ndim = self.ndim
-            dims = [(0, 1, 2), (0, 1, 3, 2, 4), (0, 1, 4, 2, 5, 3, 6)]
-            dims2 = [(0), (0, 1, 2), (0, 1, 3, 2, 4)]
-            Nn = [self.N[dim] * self.n[dim] for dim in self.dims][::-1]
-            for dim in self.dims:
-                shift = self.dims[dim]
-                shape = [self.nvar] + Nn
-                F = self.get_high_order_fluxes(dim, i_ader, ader)
-                self.F_fp[dim][cut(None, -1, shift)] = np.transpose(
-                    F[cut(None, -1, shift)], dims[ndim - 1]
-                ).reshape(shape)
-                shape.pop(ndim - shift)
-                self.F_fp[dim][indices(-1, shift)] = np.transpose(
-                    F[indices2(-1, ndim, shift)], dims2[ndim - 1]
-                ).reshape(shape)
+            with self._time("transpose"):
+                ndim = self.ndim
+                dims = [(0, 1, 2), (0, 1, 3, 2, 4), (0, 1, 4, 2, 5, 3, 6)]
+                dims2 = [(0), (0, 1, 2), (0, 1, 3, 2, 4)]
+                Nn = [self.N[dim] * self.n[dim] for dim in self.dims][::-1]
+                for dim in self.dims:
+                    shift = self.dims[dim]
+                    shape = [self.nvar] + Nn
+                    F = self.get_high_order_fluxes(dim, i_ader, ader)
+                    self.F_fp[dim][cut(None, -1, shift)] = np.transpose(
+                        F[cut(None, -1, shift)], dims[ndim - 1]
+                    ).reshape(shape)
+                    shape.pop(ndim - shift)
+                    self.F_fp[dim][indices(-1, shift)] = np.transpose(
+                        F[indices2(-1, ndim, shift)], dims2[ndim - 1]
+                    ).reshape(shape)
         else:
             """ For FV schemes we can just store the high-order fluxes in the FV face-flux layout. """
             for dim in self.dims:
@@ -395,8 +393,11 @@ class FallbackScheme(FV_Scheme):
             # Tentative HO update for trouble detection; F_fp still holds HO fluxes
             self.apply_fluxes(dt)
             W_new = None if self.godunov else self.candidate_primitives()
-        self.detect_troubles(dt, W_new)
+        n_troubles = self.detect_troubles(dt, W_new)
         del W_new
+        if not self.godunov and n_troubles == 0:
+            return  # F_fp already contains the high-order fluxes.
+
         # Redirect compute_fluxes output to F_fp_FB so HO fluxes in F_fp survive
         with self._time("fallback_fluxes"):
             if self.godunov:

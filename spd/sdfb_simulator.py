@@ -116,6 +116,7 @@ class SPD_Simulator(Simulator):
             NAD_cfl=NAD_cfl,
             PAD=PAD,
             blending=blending,
+            godunov=godunov,
             min_rho=min_rho,
             max_rho=max_rho,
             min_P=min_P,

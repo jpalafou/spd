@@ -6,32 +6,50 @@ from spd.runtime.gpu import CUPY_AVAILABLE, is_gpu_array
 if CUPY_AVAILABLE:
     import cupy as cp
 
-    # Fused smooth-extrema kernel: replaces the ~10 elementwise kernels
-    # (and their temporaries) between the derivative stencils and the
-    # neighborhood minimum.  Outputs both the raw left alpha (needed for
-    # the boundary handling of compute_min) and min(alphaL, alphaR).
+    # One thread per field and physical cell. Recompute adjacent indicators
+    # locally so the stencil and directional minima need no temporary arrays.
     smooth_extrema_k = cp.ElementwiseKernel(
-        "T U0, T U1, T U2, T U3, T U4, "
-        "T x0, T x1, T x2, T x3, T x4, T h",
-        "T aL, T alpha",
+        "raw T U, raw T xc, raw T yc, raw T zc, raw T hx, raw T hy, raw T hz, "
+        "int32 ndim, int32 nx, int32 ny, int32 nz",
+        "T alpha",
         """
-        // First/second derivative stencils computed inline from the
-        // 5-point neighborhood (fused; no dU/d2U temporaries).
-        T dUm = (U2 - U0) / (x2 - x0);
-        T dU0 = (U3 - U1) / (x3 - x1);
-        T dUp = (U4 - U2) / (x4 - x2);
-        T dv = 0.5 * h * ((dUp - dUm) / (x3 - x1));
-        if (dv == 0) {
-            aL = 0;
-            alpha = 0;
-        } else {
-            T vL = dUm - dU0;
-            T vR = dUp - dU0;
-            aL = -((dv < 0) ? (vL > 0 ? vL : (T)0) : (vL < 0 ? vL : (T)0)) / dv;
-            aL = aL < 1 ? aL : (T)1;
-            T aR = ((dv > 0) ? (vR > 0 ? vR : (T)0) : (vR < 0 ? vR : (T)0)) / dv;
-            aR = aR < 1 ? aR : (T)1;
-            alpha = aL < aR ? aL : aR;
+        const int sizes[] = {nx, ny, nz};
+        int pos[3];
+        long long stride[3], center = 0, pitch = 1, index = i;
+        for (int d = 0; d < ndim; ++d) {
+            pos[d] = index % sizes[d];
+            index /= sizes[d];
+            stride[d] = pitch;
+            center += (pos[d] + 2) * pitch;
+            pitch *= sizes[d] + 4;
+        }
+        center += index * pitch;  // field offset in the two-layer ghosted array
+
+        alpha = 1;
+        for (int d = 0; d < ndim && alpha > 0; ++d) {
+            const auto& x = d == 0 ? xc : (d == 1 ? yc : zc);
+            const auto& h = d == 0 ? hx : (d == 1 ? hy : hz);
+            const long long s = stride[d];
+            for (int off = -1; off <= 1; ++off) {
+                const int j = pos[d] + off;
+                if (j < 0 || j >= sizes[d]) continue;
+                const int k = j + 2;
+                const long long c = center + off * s;
+                const T dUm = (U[c] - U[c-2*s]) / (x[k] - x[k-2]);
+                const T dU0 = (U[c+s] - U[c-s]) / (x[k+1] - x[k-1]);
+                const T dUp = (U[c+2*s] - U[c]) / (x[k+2] - x[k]);
+                const T dv = 0.5 * h[k] * ((dUp - dUm) / (x[k+1] - x[k-1]));
+                if (dv == 0) {
+                    alpha = 0;
+                    break;
+                }
+                const T vL = dUm - dU0, vR = dUp - dU0;
+                const T aL = -((dv < 0) ? max(vL, (T)0) : min(vL, (T)0)) / dv;
+                const T aR = ((dv > 0) ? max(vR, (T)0) : min(vR, (T)0)) / dv;
+                alpha = min(alpha, aL);
+                // compute_min leaves the last cell's own right slope unused.
+                if (off != 0 || j != sizes[d] - 1) alpha = min(alpha, aR);
+            }
         }
         """,
         "sd_smooth_extrema_k",
@@ -219,7 +237,7 @@ def troubled_volume_fraction(scheme) -> float:
 
 def detect_troubles(self: Simulator, dt, W_new=None):
     if self.godunov:
-        return
+        return 0
 
     ngh = self.Nghc
     # Use views for the usual leading block of evolved variables. A list
@@ -234,12 +252,7 @@ def detect_troubles(self: Simulator, dt, W_new=None):
     # Read the candidate stencil before reusing dm.M for the old state.
     alpha = None
     if self.p > 1 and self.SED:
-        M_lv = self.dm.M[lv]
-        alpha = np.ones_like(W_new_lv)
-        for dim, idim in self.dims.items():
-            interior = crop_fv(None, None, idim, self.ndim, ngh)
-            alpha_new = compute_smooth_extrema(self, M_lv, dim)[interior]
-            np.fmin(alpha, alpha_new, out=alpha)
+        alpha = smooth_extrema(self, self.dm.M[lv])
 
     # Keep the old state in dm.M for the subsequent MUSCL reconstruction.
     self.fill_active_region(self.W_cv)
@@ -264,13 +277,14 @@ def detect_troubles(self: Simulator, dt, W_new=None):
         tolerance = tolerance * np.minimum(1.0, speed * dt / h)
     check_admissibility(self, W_new, W_new_lv, W_min, W_max, alpha, tolerance)
 
-    n_troubles = int(self.dm.troubles.sum().item())
-    self._sim.trouble_counts.append(self.comms.reduce_sum(n_troubles))
+    n_troubles = self.comms.reduce_sum(int(self.dm.troubles.sum().item()))
+    self._sim.trouble_counts.append(n_troubles)
     self._sim._stage_limiting_fractions.append(troubled_volume_fraction(self))
 
     # Exchange only the scalar flags, not a copy in each hydro variable.
     self.crop(self.dm.theta, ngh=ngh)[...] = self.dm.troubles
     self.Boundaries_scalar(self.dm.theta, call_timer=False)
+    return n_troubles
 
 
 def update_face_masks(self):
@@ -340,22 +354,31 @@ def compute_min(A, Amin, idim):
     Amin[cut(None,-1,idim)] = np.minimum(A[cut(None,-1,idim)],   A[cut(1,None,idim)])
     Amin[cut( 1,None,idim)] = np.minimum(A[cut(None,-1,idim)],Amin[cut(1,None,idim)])
 
+
+def smooth_extrema(self, U):
+    """Combine the directional indicators on the physical cells."""
+    if is_gpu_array(U) and self.Nghc == 2:
+        alpha = cp.empty_like(self.crop(U, ngh=self.Nghc))
+        sizes = tuple(reversed(alpha.shape[1:])) + (1,) * (3 - self.ndim)
+        # Inactive axes are never read. Use the x arrays as placeholders.
+        axes = [self.idims.get(d, "x") for d in range(3)]
+        smooth_extrema_k(
+            U, *(self.centers[d].ravel() for d in axes),
+            *(self.h_fp[d].ravel() for d in axes),
+            self.ndim, *sizes, alpha,
+        )
+        return alpha
+
+    alpha = np.ones_like(self.crop(U, ngh=self.Nghc))
+    for dim, idim in self.dims.items():
+        interior = crop_fv(None, None, idim, self.ndim, self.Nghc)
+        np.fmin(alpha, compute_smooth_extrema(self, U, dim)[interior], out=alpha)
+    return alpha
+
+
 def compute_smooth_extrema(self, U, dim):
     idim = self.dims[dim]
     centers = self.centers[dim][self.shape(idim)]
-    if is_gpu_array(U):
-        # Fully fused path: derivatives and the alpha_L/alpha_R chain are
-        # computed inside one kernel from the shifted 5-point views.
-        sl = lambda a, b: cut(a, b, idim)
-        aL, alpha = smooth_extrema_k(
-            U[sl(None, -4)], U[sl(1, -3)], U[sl(2, -2)],
-            U[sl(3, -1)], U[sl(4, None)],
-            centers[sl(None, -4)], centers[sl(1, -3)], centers[sl(2, -2)],
-            centers[sl(3, -1)], centers[sl(4, None)],
-            self.h_fp[dim][sl(2, -2)],
-        )
-        compute_min(alpha, aL, idim)
-        return aL
     # First derivative dUdx(i) = [U(i+1)-U(i-1)]/[x_cv(i+1)-x_cv(i-1)]
     dU  = first_order_derivative( U, centers, idim)
     # Second derivative d2Udx2(i) = [dU(i+1)-dU(i-1)]/[x_cv(i+1)-x_cv(i-1)]
