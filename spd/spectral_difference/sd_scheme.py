@@ -338,8 +338,10 @@ class SD_Scheme(SemiDiscreteScheme):
         with self._time(timer_cat, call_timer):
             return compute_A_from_B_full(M_cv, self.dm.cv_to_sp, self.ndim)
 
-    def compute_cv_from_sp(self, M_sp, call_timer: bool = True) -> np.ndarray:
-        with self._time("einsum", call_timer):
+    def compute_cv_from_sp(
+        self, M_sp, call_timer: bool = True, timer_cat: str = "einsum"
+    ) -> np.ndarray:
+        with self._time(timer_cat, call_timer):
             return compute_A_from_B_full(M_sp, self.dm.sp_to_cv, self.ndim)
 
     def compute_cv_from_sp_fv(self, M_sp) -> np.ndarray:
@@ -576,7 +578,8 @@ class SD_Scheme(SemiDiscreteScheme):
 
     def update_solution(self, dU):
         self.dm.U_sp -= dU
-        self.dm.U_cv[...] = self.compute_cv_from_sp(self.dm.U_sp)
+        # This contraction runs inside the RK update, outside the stage RHS timers.
+        self.dm.U_cv[...] = self.compute_cv_from_sp(self.dm.U_sp, timer_cat="final_projection")
 
     def convert_solution(self, W=False, call_timer: bool = True):
         if W:

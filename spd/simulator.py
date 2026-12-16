@@ -121,6 +121,7 @@ class Simulator:
             "primitive_conservative",
             "boundary_conditions",
             "einsum",
+            "final_projection",
             "transpose",
             "riemann_solver",
             "mood_loop",

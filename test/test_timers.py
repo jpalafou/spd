@@ -35,7 +35,8 @@ def test_rk_timers_and_numerical_equivalence(fallback, viscosity):
             take_step=2, compute_dt=2, update_unew=2, f=6, compute_dudt=6,
             primitive_conservative=50 if viscosity else 38,
             boundary_conditions=48 if viscosity else 12,
-            einsum=62 if viscosity else 26, transpose=36 if fallback else 0,
+            einsum=60 if viscosity else 24, final_projection=2,
+            transpose=36 if fallback else 0,
             riemann_solver=12,
             **{cat: 6 if fallback else 0 for cat in (
                 "mood_loop", "candidate_solution", "detect_troubles",
