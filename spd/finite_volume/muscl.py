@@ -288,6 +288,14 @@ class Slope_limiter:
             h_fp = h_fp[idim]
         return 0.5*dMh*h_fp[cut(1,-1,idim)] 
     
+def first_order_fluxes(self, F, dt, prims=True, call_timer=True):
+    for dim, idim in self.dims.items():
+        left, right = self.face_states(self.dm.M, idim)
+        self.ML_fp[dim][...] = left
+        self.MR_fp[dim][...] = right
+        self.solve_riemann_problem(dim, F[dim], prims, call_timer=call_timer, dt=dt)
+
+
 def MUSCL_fluxes(self: Simulator,
                  F: dict,
                  dt: float,

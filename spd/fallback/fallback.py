@@ -237,9 +237,7 @@ class FallbackScheme(FV_Scheme):
         for dim in self.dims:
             idim = self.dims[dim]
             vels = np.roll(self.vels, -idim)
-            S = self.compute_slopes(M_eq, idim)
-            ML = self.interpolate_L(M_eq, S, idim)
-            MR = self.interpolate_R(M_eq, S, idim)
+            ML, MR = self.face_states(M_eq, idim)
             M_eq_fp = 0.5 * (ML + MR)
             self.dm.__setattr__(f"M_eq_fp_{dim}", M_eq_fp)
             F = M_eq_fp.copy()

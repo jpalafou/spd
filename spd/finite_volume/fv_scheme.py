@@ -68,7 +68,9 @@ class FV_Scheme(SemiDiscreteScheme):
             raise ValueError("PP2D slope limiter requires exactly two dimensions.")
         self.slope_limiter = muscl.Slope_limiter(slope_limiter)
         self.scheme = scheme
-        if scheme == "MUSCL":
+        if scheme == "first-order":
+            self.fluxes = muscl.first_order_fluxes
+        elif scheme == "MUSCL":
             self.fluxes = muscl.MUSCL_fluxes
         elif scheme == "MUSCL-Hancock":
             self.fluxes = muscl.MUSCL_Hancock_fluxes
@@ -301,9 +303,7 @@ class FV_Scheme(SemiDiscreteScheme):
         for dim in self.dims:
             idim = self.dims[dim]
             vels = np.roll(self.vels, -idim)
-            S = self.compute_slopes(M_eq, idim)
-            ML = self.interpolate_L(M_eq, S, idim)
-            MR = self.interpolate_R(M_eq, S, idim)
+            ML, MR = self.face_states(M_eq, idim)
             # Single-valued (continuous) equilibrium state at the faces.
             M_eq_fp = 0.5 * (ML + MR)
             self.dm.__setattr__(f"M_eq_fp_{dim}", M_eq_fp)
@@ -467,6 +467,16 @@ class FV_Scheme(SemiDiscreteScheme):
     # ----------------------------------------------------------------
     # MUSCL reconstruction
     # ----------------------------------------------------------------
+
+    def face_states(self, M, idim):
+        """Reconstruct the left and right states from ghosted cell averages."""
+        if self.scheme == "first-order":
+            g = self.Nghc
+            left = crop_fv(g - 1, -g, idim, self.ndim, g)
+            right = crop_fv(g, 1 - g if g > 1 else None, idim, self.ndim, g)
+            return M[left], M[right]
+        slopes = self.compute_slopes(M, idim)
+        return self.interpolate_L(M, slopes, idim), self.interpolate_R(M, slopes, idim)
 
     def compute_slopes(self, M: np.ndarray, idim: int) -> np.ndarray:
         h_fp = self.h_fp[self.idims[idim]][cut(1, -1, idim)]

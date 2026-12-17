@@ -16,6 +16,10 @@ It defaults to `False`. Select `riemann_solver_sd="llf"` and/or
 `riemann_solver_fv="llf"` for the fluxes you want capped. Capped hydro LLF
 uses SPD's solver and `min_c2` floor; other Riemann solvers are unaffected.
 
+Set `fallback="first-order"` on `SPD_Simulator` to pass adjacent subcell
+averages to the FV Riemann solver at fallback faces. Omitting `fallback`
+selects MUSCL for Runge-Kutta and MUSCL-Hancock for ADER.
+
 Set `slope_limiter="pp2d"` for the positivity-preserving 2D MUSCL limiter
 on `FV_Simulator` or `SPD_Simulator` (including SD fallback). It requires two
 dimensions and works with MUSCL and MUSCL-Hancock on NumPy and CuPy.

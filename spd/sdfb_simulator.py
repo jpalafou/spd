@@ -54,8 +54,9 @@ class SPD_Simulator(Simulator):
         Use pure Godunov (no blending).
     limiting_variables : list
         Variable indices for NAD (default: all hydro variables and passives).
-    predictor : bool
-        Use MUSCL-Hancock for fallback.
+    fallback : str
+        Set to "first-order" for piecewise-constant finite volume fallback.
+        Defaults to "MUSCL" for Runge-Kutta and "MUSCL-Hancock" for ADER.
     riemann_solver_sd, riemann_solver_fv : str
         Riemann solver names.
     wave_speed_capping : bool
