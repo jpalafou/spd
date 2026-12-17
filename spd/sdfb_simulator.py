@@ -63,7 +63,7 @@ class SPD_Simulator(Simulator):
         Enable timestep-based LLF wave-speed caps in SD and FV fluxes,
         including fallback. Default is False.
     slope_limiter : str
-        Slope limiter name ('minmod', 'moncen', or 'pp2d' in 2D).
+        Slope limiter name ('none' for unlimited centered slopes, 'minmod', 'moncen', or 'pp2d' in 2D).
     superfv_viscosity : bool
         Use SuperFV diffusion fluxes; requires ``scheme="FV"`` and ``rk1``.
     """

@@ -61,7 +61,7 @@ class FallbackScheme(FV_Scheme):
     riemann_solver : str
         Riemann solver for the FV fluxes.
     slope_limiter : str
-        Slope limiter name ('minmod', 'moncen', or 'pp2d' in 2D).
+        Slope limiter name ('none' for unlimited centered slopes, 'minmod', 'moncen', or 'pp2d' in 2D).
     predictor : bool
         If True use MUSCL-Hancock, else plain MUSCL.
     FB : bool

@@ -31,7 +31,7 @@ class FV_Scheme(SemiDiscreteScheme):
     riemann_solver_fv : str
         Name of the Riemann solver ('llf', 'hllc', 'lhllc').
     slope_limiter : str
-        Name of the slope limiter ('minmod', 'moncen', or 'pp2d' in 2D).
+        Name of the slope limiter ('none' for unlimited centered slopes, 'minmod', 'moncen', or 'pp2d' in 2D).
     predictor : bool
         If True, use MUSCL-Hancock (predictor-corrector).
         If False, use plain MUSCL.

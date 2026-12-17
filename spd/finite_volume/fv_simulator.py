@@ -26,7 +26,7 @@ class FV_Simulator(Simulator):
     riemann_solver_fv : str
         Riemann solver name ('llf', 'hllc', 'lhllc').
     slope_limiter : str
-        Slope limiter name ('minmod', 'moncen', or 'pp2d' in 2D).
+        Slope limiter name ('none' for unlimited centered slopes, 'minmod', 'moncen', or 'pp2d' in 2D).
     predictor : bool
         If True use MUSCL-Hancock, else plain MUSCL.
     superfv_viscosity : bool

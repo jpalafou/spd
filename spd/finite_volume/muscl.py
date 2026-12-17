@@ -58,6 +58,12 @@ if CUPY_AVAILABLE:
     # reconstruction kernel below; adding a limiter only requires a new
     # device-function string here (the CPU path keeps the numpy methods).
     _LIMITER_DEVICE = {
+        "none": """
+        template<typename T>
+        __device__ T limited_slope(T dL, T dR, T hL, T hR, T hM) {
+            return (hL * dL + hR * dR) / (hL + hR);
+        }
+        """,
         "minmod": """
         template<typename T>
         __device__ T limited_slope(T dL, T dR, T hL, T hR, T hM) {
@@ -199,6 +205,10 @@ class Slope_limiter:
         out[crop_fv(None, None, idim, 2, 1)] = theta * gradients[idim]
         return out
 
+    def none(self, dU_L, dU_R, dx_L, dx_R, dx_M):
+        """Centered slope across the two neighboring cell centers."""
+        return (dx_L * dU_L + dx_R * dU_R) / (dx_L + dx_R)
+
     def minmod(self,
                SlopeL: np.ndarray,
                SlopeR: np.ndarray,
@@ -243,7 +253,7 @@ class Slope_limiter:
         -------
             Slopes: Limited slopes
         """
-        dU_C = (dx_L*dU_L + dx_R*dU_R)/(dx_L+dx_R)
+        dU_C = self.none(dU_L, dU_R, dx_L, dx_R, dx_M)
         slope = np.minimum(np.abs(2*dU_L*dx_L/dx_M),np.abs(2*dU_R*dx_R/dx_M))
         slope = np.sign(dU_C)*np.minimum(slope,np.abs(dU_C))
         return np.where(dU_L*dU_R>=0,slope,0)     
